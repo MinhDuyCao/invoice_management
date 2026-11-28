@@ -206,13 +206,96 @@ def new_invoice_page():
                 st.rerun()
 
 
+# ------------------------------------------------------------------ Invoices
+
+def invoices_page():
+    st.header("Invoices")
+
+    col1, col2 = st.columns(2)
+    status = col1.selectbox("Payment status", ["All", "Unpaid", "Partially paid", "Paid"])
+    partner_map = {p["name"]: p["id"] for p in db.get_partners()}
+    partner = col2.selectbox("Store", ["All"] + list(partner_map))
+
+    rows = db.get_invoices(partner_map.get(partner), None if status == "All" else status)
+    if not rows:
+        st.info("No invoices match these filters.")
+        return
+
+    st.dataframe(
+        to_table(rows, {"invoice_number": "Invoice no.", "partner": "Store", "type": "Type",
+                        "date": "Date", "total_amount": "Total",
+                        "payment_status": "Payment status"}),
+        hide_index=True, use_container_width=True,
+    )
+
+    st.subheader("Invoice details")
+    labels = {f"{r['invoice_number']} · {r['partner']} · {r['date']}": r["id"] for r in rows}
+    choice = st.selectbox("Choose an invoice", list(labels))
+    st.dataframe(
+        to_table(db.get_invoice_items(labels[choice]),
+                 {"name": "Product", "quantity": "Quantity",
+                  "unit_price": "Unit price", "line_total": "Line total"}),
+        hide_index=True, use_container_width=True,
+    )
+
+
+# ------------------------------------------------------- Unpaid & payments
+
+def payments_page():
+    st.header("Unpaid Invoices & Payments")
+
+    flash = st.session_state.pop("flash", None)
+    if flash:
+        st.success(flash)
+
+    rows = db.get_unpaid_invoices()
+    if not rows:
+        st.success("All invoices are paid. Nothing is outstanding.")
+        return
+
+    we_owe = sum(r["remaining"] for r in rows if r["type"] == "purchase")
+    they_owe = sum(r["remaining"] for r in rows if r["type"] == "sale")
+    col1, col2 = st.columns(2)
+    col1.metric("We still have to pay suppliers", f"{we_owe:,.2f}")
+    col2.metric("Customers still have to pay us", f"{they_owe:,.2f}")
+
+    st.dataframe(
+        to_table(rows, {"invoice_number": "Invoice no.", "partner": "Store", "type": "Type",
+                        "date": "Date", "total_amount": "Total", "paid": "Paid",
+                        "remaining": "Remaining", "payment_status": "Status"}),
+        hide_index=True, use_container_width=True,
+    )
+
+    st.subheader("Record a payment")
+    labels = {f"{r['invoice_number']} · {r['partner']} · remaining {r['remaining']:,.2f}": r
+              for r in rows}
+    choice = st.selectbox("Invoice", list(labels))
+    inv = labels[choice]
+    amount = st.number_input("Amount", min_value=0.01, max_value=float(inv["remaining"]),
+                             value=float(inv["remaining"]), step=1.0, format="%.2f",
+                             key=f"pay_amount_{inv['id']}")
+    if st.button("Save payment", type="primary"):
+        try:
+            db.record_payment(inv["id"], amount)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            st.session_state["flash"] = f"Payment of {amount:,.2f} saved for invoice {inv['invoice_number']}."
+            st.rerun()
+
+
 # ---------------------------------------------------------------- Navigation
 
 st.sidebar.title("🧾 Invoice Tracker")
-page = st.sidebar.radio("Go to", ["New Invoice", "Partners", "Products & Stock"])
+page = st.sidebar.radio(
+    "Go to", ["New Invoice", "Invoices", "Unpaid & Payments", "Partners", "Products & Stock"])
 
 if page == "New Invoice":
     new_invoice_page()
+elif page == "Invoices":
+    invoices_page()
+elif page == "Unpaid & Payments":
+    payments_page()
 elif page == "Partners":
     partners_page()
 else:
